@@ -772,6 +772,18 @@ details.sub-bar > .bar-body { gap: 10px; }
 .food-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 10px; background: var(--bg); min-width: 0; }
 .food-macros { font-size: 0.86rem; font-variant-numeric: tabular-nums; }
 .cal-list { display: flex; flex-direction: column; gap: 4px; }
+.meal-pick { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.meal-pick .filter { padding: 9px 0; text-align: center; }
+.meal-group + .meal-group { margin-top: 12px; }
+.meal-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 0 2px 2px; font-size: 0.9rem; }
+.meal-head span { color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+/* On a phone: name and delete on top, then the numbers, then the meal and time. */
+.cal-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; padding: 10px; }
+.cal-row > :first-child { grid-area: 1 / 1; overflow-wrap: anywhere; }
+.cal-row > .icon-btn { grid-area: 1 / 2; align-self: start; justify-self: end; }
+.cal-row > .w { grid-area: 2 / 1 / 3 / 3; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; }
+.cal-row > .meal-move { grid-area: 3 / 1; justify-self: start; width: auto; max-width: 100%; padding: 6px 28px 6px 10px; min-height: 0; font-size: 0.85rem; }
+.cal-row > .d { grid-area: 3 / 2; }
 .vol-days { display: flex; flex-direction: column; gap: 6px; }
 /* Day-type switch on the Volume tab: each type wears its own color when selected. */
 .filter.vol-type[aria-pressed="true"] { background: var(--c); color: var(--ci); border-color: var(--c); }
@@ -836,14 +848,14 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
 <div class="wrap">
   <header class="top">
     <div class="brand">
-      <svg class="logo" viewBox="0 0 100 100" role="img" aria-label="Gym Book logo: a black and white weight plate">
-        <circle cx="50" cy="50" r="48" fill="#0d0d0d" stroke="#ffffff" stroke-width="2.5"/>
-        <circle cx="50" cy="50" r="42.5" fill="none" stroke="#ffffff" stroke-width="1.2" opacity="0.55"/>
-        <circle cx="50" cy="50" r="23" fill="#ffffff"/>
-        <circle cx="50" cy="50" r="19" fill="none" stroke="#0d0d0d" stroke-width="1.4"/>
-        <circle cx="50" cy="50" r="8.5" fill="#0d0d0d"/>
-        <text x="50" y="24.5" text-anchor="middle" font-family="'Barlow Condensed','Arial Narrow',sans-serif" font-weight="700" font-size="14" letter-spacing="1.5" fill="#ffffff">GYM</text>
-        <text x="50" y="88" text-anchor="middle" font-family="'Barlow Condensed','Arial Narrow',sans-serif" font-weight="700" font-size="14" letter-spacing="1.5" fill="#ffffff">BOOK</text>
+      <svg class="logo" viewBox="0 0 100 100" role="img" aria-label="Gym Book logo: a white and black weight plate">
+        <circle cx="50" cy="50" r="48" fill="#ffffff" stroke="#0d0d0d" stroke-width="2.5"/>
+        <circle cx="50" cy="50" r="42.5" fill="none" stroke="#0d0d0d" stroke-width="1.2" opacity="0.55"/>
+        <circle cx="50" cy="50" r="23" fill="#0d0d0d"/>
+        <circle cx="50" cy="50" r="19" fill="none" stroke="#ffffff" stroke-width="1.4"/>
+        <circle cx="50" cy="50" r="8.5" fill="#ffffff"/>
+        <text x="50" y="24.5" text-anchor="middle" font-family="'Barlow Condensed','Arial Narrow',sans-serif" font-weight="700" font-size="14" letter-spacing="1.5" fill="#0d0d0d">GYM</text>
+        <text x="50" y="88" text-anchor="middle" font-family="'Barlow Condensed','Arial Narrow',sans-serif" font-weight="700" font-size="14" letter-spacing="1.5" fill="#0d0d0d">BOOK</text>
       </svg>
       <div class="brand-text">
         <h1>Gym Book</h1>
@@ -914,8 +926,8 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       <button type="button" role="tab" id="tab-exercises" data-tab="exercises" data-group="gym" aria-selected="false">Exercises</button>
       <button type="button" role="tab" id="tab-volume" data-tab="volume" data-group="gym" aria-selected="false">Volume</button>
       <button type="button" role="tab" id="tab-body" data-tab="body" data-group="health" aria-selected="false">Calories</button>
-      <button type="button" role="tab" id="tab-weight" data-tab="weight" data-group="health" aria-selected="false">Biometrics</button>
       <button type="button" role="tab" id="tab-supplements" data-tab="supplements" data-group="health" aria-selected="false">Supps <span class="tab-badge" id="supp-badge" hidden></span></button>
+      <button type="button" role="tab" id="tab-weight" data-tab="weight" data-group="health" aria-selected="false">Biometrics</button>
       <button type="button" role="tab" id="tab-mental" data-tab="mental" data-group="health" aria-selected="false">Mental</button>
     </div>
   </nav>
@@ -3048,10 +3060,17 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
   // One document per day ("cal-YYYY-MM-DD") holding that day's food entries.
   let calDate = todayISO();
   const calId = (d) => "cal-" + d;
+  const MEALS = ["Breakfast", "Lunch", "Dinner", "Snack"];
+  let mealPick = null; // { meal, at }: your choice, kept for an hour; otherwise the time of day decides
+  function mealNow() {
+    if (mealPick && Date.now() - mealPick.at < 3600000) return mealPick.meal;
+    const hr = new Date().getHours();
+    return hr >= 4 && hr < 11 ? "Breakfast" : hr >= 11 && hr < 15 ? "Lunch" : hr >= 17 && hr < 21 ? "Dinner" : "Snack";
+  }
   function calEntries(date) {
     const e = misc[calId(date)]?.entries;
     const pos = (v) => num(v) > 0 ? num(v) : 0;
-    return Array.isArray(e) ? e.filter(x => x && num(x.kcal) != null).map(x => ({ id: String(x.id || uid()), name: tidy(x.name), kcal: num(x.kcal), protein: pos(x.protein), carbs: pos(x.carbs), fat: pos(x.fat), amount: tidy(x.amount).slice(0, 60), micros: sanMicros(x.micros), ...estOf(x), t: Number(x.t) || 0 })) : [];
+    return Array.isArray(e) ? e.filter(x => x && num(x.kcal) != null).map(x => ({ id: String(x.id || uid()), name: tidy(x.name), kcal: num(x.kcal), protein: pos(x.protein), carbs: pos(x.carbs), fat: pos(x.fat), amount: tidy(x.amount).slice(0, 60), meal: MEALS.includes(x.meal) ? x.meal : "", micros: sanMicros(x.micros), ...estOf(x), t: Number(x.t) || 0 })) : [];
   }
 
   // ---------- food stockpile ----------
@@ -3643,7 +3662,7 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
     const recent = foodHistory();
     const cTotal = list.reduce((a, x) => a + x.carbs, 0), fTotal = list.reduce((a, x) => a + x.fat, 0);
     const addEntry = (name, m) => {
-      const e = { id: uid(), name: tidy(name), kcal: Math.round(m.kcal), protein: r1(m.protein), carbs: r1(m.carbs), fat: r1(m.fat), micros: sanMicros(m.micros), ...estOf(m), amount: tidy(m.amount || ""), t: Date.now() };
+      const e = { id: uid(), name: tidy(name), kcal: Math.round(m.kcal), protein: r1(m.protein), carbs: r1(m.carbs), fat: r1(m.fat), micros: sanMicros(m.micros), ...estOf(m), amount: tidy(m.amount || ""), meal: mealNow(), t: Date.now() };
       // Anything missing comes from your saved version of the food first, then from the food database.
       const f = e.name ? findFood(e.name) : null;
       if (f && f.kcal > 0 && (microCount(e.micros) < microCount(f.micros) || (noMacros(e) && !noMacros(f)))) {
@@ -3655,7 +3674,7 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       if (f && f.est === "-") e.est = "-";
       saveCal(calDate, [...calEntries(calDate), e]);
       autoMatch(calDate, e.name);
-      toast(`Added ${fmtKcal(m.kcal)} ${KU()}${m.protein > 0 ? `, ${fmtNum(r1(m.protein))} g protein` : ""}${tidy(name) ? ` · ${tidy(name)}` : ""}`);
+      toast(`Added ${fmtKcal(m.kcal)} ${KU()}${m.protein > 0 ? `, ${fmtNum(r1(m.protein))} g protein` : ""}${tidy(name) ? ` · ${tidy(name)}` : ""} · ${e.meal}`);
     };
 
     // Logging form: pick a stockpile food (macros fill in, scaled by servings) or type your own numbers.
@@ -3731,8 +3750,8 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       const entries = asOne
         ? [{ id: uid(), name: tidy(meal?.hint) || "Meal (photo)", kcal: Math.round(items.reduce((a, x) => a + x.kcal, 0)),
             protein: r1(items.reduce((a, x) => a + x.protein, 0)), carbs: r1(items.reduce((a, x) => a + x.carbs, 0)), fat: r1(items.reduce((a, x) => a + x.fat, 0)), micros: addMicros(items.map(x => x.micros)),
-            amount: items.map(x => tidy(x.name)).join(", ").slice(0, 120), t }]
-        : items.map(x => ({ id: uid(), name: tidy(x.name), kcal: Math.round(x.kcal), protein: r1(x.protein), carbs: r1(x.carbs), fat: r1(x.fat), micros: x.micros, amount: tidy(x.amount), t }));
+            amount: items.map(x => tidy(x.name)).join(", ").slice(0, 120), meal: mealNow(), t }]
+        : items.map(x => ({ id: uid(), name: tidy(x.name), kcal: Math.round(x.kcal), protein: r1(x.protein), carbs: r1(x.carbs), fat: r1(x.fat), micros: x.micros, amount: tidy(x.amount), meal: mealNow(), t }));
       const kc = entries.reduce((a, x) => a + x.kcal, 0);
       if (meal?.url) URL.revokeObjectURL(meal.url);
       meal = null;
@@ -3752,6 +3771,11 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       base = findFood(picked) || null; setUnits(base); applyBase(); lookupBox.replaceChildren();
       servIn.focus();
     }, () => foods().map(f => f.name));
+    // Which meal the next food goes to. Repainted in place, so half-typed numbers stay.
+    const mealBtns = h("div", { class: "meal-pick", role: "group", "aria-label": "Meal" });
+    const paintMeals = () => mealBtns.replaceChildren(...MEALS.map(m => h("button", { type: "button", class: "filter", "aria-pressed": String(mealNow() === m),
+      onclick: () => { mealPick = { meal: m, at: Date.now() }; paintMeals(); } }, m)));
+    paintMeals();
     const form = h("form", { class: "cal-form", onsubmit: e => {
       e.preventDefault();
       const k = num(kcalIn.value), err = document.getElementById("cal-err");
@@ -3771,6 +3795,7 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       document.getElementById("cal-err").textContent = "";
       addEntry(name, { ...m, amount: base ? servNote.textContent : "" });
     } },
+      mealBtns,
       h("div", { class: "cal-row1" }, nameField,
         h("button", { type: "button", class: "btn small scan-btn", "aria-label": "Estimate a meal from a photo", title: "Estimate a meal from a photo",
           onclick: () => { photoIn.value = ""; photoIn.click(); } },
@@ -3870,13 +3895,17 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
         h("summary", {}, h("span", { class: "label" }, isToday ? "Foods today" : `Foods on ${fmtShort(calDate)}`),
           h("span", { class: "bar-sub" }, `${list.length} item${list.length === 1 ? "" : "s"} · ${fmtKcal(total)} ${KU()}`)),
         h("div", { class: "bar-body" },
-      h("div", { class: "cal-list" }, [...list].sort((a, b) => a.t - b.t).map(x => h("div", { class: "bw-row cal-row" },
+      [...MEALS, ""].map(meal => [meal, list.filter(x => x.meal === meal).sort((a, b) => a.t - b.t)]).filter(([, rows]) => rows.length).map(([meal, rows]) => h("div", { class: "cal-list meal-group" },
+        h("div", { class: "meal-head" }, h("b", {}, meal || "No meal set"), h("span", {}, `${fmtKcal(rows.reduce((a, x) => a + x.kcal, 0))} ${KU()} · ${fmtNum(Math.round(rows.reduce((a, x) => a + x.protein, 0)))} g protein`)),
+        rows.map(x => h("div", { class: "bw-row cal-row" },
         h("span", {}, x.name || "Quick add", x.amount ? h("span", { class: "cal-p" }, x.amount) : null,
           h("span", { class: "cal-p" }, microCount(x.micros) ? `${microCount(x.micros)} vitamins & minerals${x.est && x.est !== "-" ? ` · matched to ${x.est}` : ""}` : "no vitamin data")),
         h("span", { class: "w" }, `${fmtKcal(x.kcal)} ${KU()}`, (x.protein || x.carbs || x.fat) ? h("span", { class: "cal-p" }, `${fmtNum(x.protein)} P · ${fmtNum(x.carbs)} C · ${fmtNum(x.fat)} F`) : null),
+  h("select", { class: "meal-move", "aria-label": `Meal for ${x.name || "this entry"}`, onchange: e => { const to = e.target.value; saveCal(calDate, calEntries(calDate).map(y => y.id === x.id ? { ...y, meal: to } : y)); toast(to ? `Moved to ${to}` : "Meal removed"); } },
+            [...MEALS, ""].map(m => h("option", { value: m, selected: m === x.meal ? true : null }, m || "No meal set"))),
         h("span", { class: "d", style: "color:var(--muted)" }, x.t ? new Date(x.t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : ""),
         h("button", { type: "button", class: "icon-btn", "aria-label": `Delete ${x.name || "entry"}`, title: "Delete entry",
-          onclick: () => { saveCal(calDate, calEntries(calDate).filter(y => y.id !== x.id)); toast("Entry deleted"); } }, "×"))))));
+          onclick: () => { saveCal(calDate, calEntries(calDate).filter(y => y.id !== x.id)); toast("Entry deleted"); } }, "×")))))));
     }
 
     // Last 14 days
