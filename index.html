@@ -2628,6 +2628,79 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
     return out;
   }
 
+  // ---- automatic nutrients for foods ----
+  // A food logged without vitamins (or macros) is matched to the food database in the background, scaled to its calories.
+  // est: name of the matched food ("-" = you said no match). estK: which numbers came from it; yours are never replaced.
+  const estOf = (x) => ({ est: tidy(x.est).slice(0, 90), estK: Array.isArray(x.estK) ? x.estK.map(String).slice(0, 40) : [] });
+  const noMacros = (x) => !(x.protein > 0 || x.carbs > 0 || x.fat > 0);
+  const needsMatch = (x) => x.kcal > 0 && !x.est && (microCount(x.micros) < 9 || noMacros(x));
+  const dropKeys = (m, keys) => m ? sanMicros(Object.fromEntries(Object.entries(m).filter(([k]) => !keys.includes(k)))) : null;
+  function withoutMatch(x) {
+    if (!x.estK?.length) return { ...x, est: "" };
+    const out = { ...x, micros: dropKeys(x.micros, x.estK), est: "", estK: [] };
+    if (x.per100) out.per100 = { ...x.per100, micros: dropKeys(x.per100.micros, x.estK) };
+    if (x.estK.includes("macros")) Object.assign(out, { protein: 0, carbs: 0, fat: 0 });
+    return out;
+  }
+  function withMatch(x, opt) {
+    const b = withoutMatch(x), p = opt.per100;
+    if (!(p.kcal > 0 && b.kcal > 0)) return x;
+    const k = b.kcal / p.kcal, own = b.micros || {}, got = scaleMicros(p.micros, k) || {};
+    const out = { ...b, micros: sanMicros({ ...got, ...own }), est: opt.name, estK: Object.keys(got).filter(a => !(a in own)) };
+    if (b.per100?.kcal > 0) out.per100 = { ...b.per100, micros: sanMicros({ ...(scaleMicros(p.micros, b.per100.kcal / p.kcal) || {}), ...(b.per100.micros || {}) }) };
+    if (noMacros(b)) { Object.assign(out, { protein: r1(p.protein * k), carbs: r1(p.carbs * k), fat: r1(p.fat * k) }); out.estK.push("macros"); }
+    return out;
+  }
+  // The database food closest to what was typed: its words, then its balance of protein, carbs and fat. null if nothing is close.
+  const PLAIN_WORDS = new Set("and with the of a an in or raw cooked whole plain fresh nfs ns as to regular large medium small".split(" "));
+  const foodWords = (x) => [...new Set(norm(x).replace(/[^a-z ]+/g, " ").split(" ").filter(a => a.length > 1).map(a => a.replace(/ies$/, "y").replace(/(o|sh|ch)es$/, "$1").replace(/([^s])s$/, "$1")))];
+  const macroShare = (x) => { const a = [x.protein * 4, x.carbs * 4, x.fat * 9], sum = a[0] + a[1] + a[2]; return sum > 0 ? a.map(v => v / sum) : null; };
+  function bestMatch(name, x, opts) {
+    const want = foodWords(name).filter(a => !PLAIN_WORDS.has(a)), mine = macroShare(x);
+    if (!want.length) return null;
+    let best = null;
+    opts.forEach((o, i) => {
+      if (!(o.per100.kcal > 0) || microCount(o.per100.micros) < 9) return;
+      const has = foodWords(o.name), hit = want.filter(a => has.includes(a)).length / want.length;
+      if (hit < 0.6) return;
+      const theirs = macroShare(o.per100), gap = mine && theirs ? mine.reduce((a, v, j) => a + Math.abs(v - theirs[j]), 0) : 0;
+      if (gap > 0.7) return; // a very different food that happens to share the words
+      const extra = has.filter(a => !want.includes(a) && !PLAIN_WORDS.has(a)).length;
+      const score = hit * 2 - gap - extra * 0.08 - i * 0.03;
+      if (!best || score > best.score) best = { o, score };
+    });
+    return best && best.o;
+  }
+  // Writes a match (or, with opt null, removes it) to the saved food and to that day's entries with the same name.
+  function applyMatch(date, name, opt) {
+    const change = (x) => opt ? withMatch(x, opt) : { ...withoutMatch(x), est: "-" };
+    const f = findFood(name);
+    if (f) upsertFood(change(f));
+    setMisc(calId(date), { kind: "calories", date, entries: calEntries(date).map(e => norm(e.name) === norm(name) ? change(e) : e), updatedAt: Date.now() });
+  }
+  const matchTried = new Set(); // one automatic try per food each time the app is open
+  let matchChain = Promise.resolve(), matchBusy = 0, fullTold = false, matchPause = 0; // matchPause: no automatic tries before this time
+  // Redraws Calories unless something is being typed there; the next redraw picks the change up anyway.
+  function refreshCalories() {
+    if (tab !== "body") return;
+    const view = document.getElementById("view-body"), a = document.activeElement;
+    const typing = !nutriOpen && ((a && view.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) || ["cal-name", "cal-kcal", "ff-name"].some(id => document.getElementById(id)?.value) || view.querySelector(".lookup-card"));
+    if (!typing) renderBody();
+  }
+  function autoMatch(date, name) {
+    const key = norm(name), entry = () => calEntries(date).find(e => norm(e.name) === key && needsMatch(e));
+    if (!key || matchTried.has(key) || Date.now() < matchPause || !entry()) return;
+    matchTried.add(key); matchBusy++;
+    matchChain = matchChain.then(async () => {
+      let opts = [];
+      if (Date.now() < matchPause) { matchTried.delete(key); return; }
+      try { opts = await lookupFood(name); } catch { if (!navigator.onLine) { matchTried.delete(key); matchPause = Date.now() + 60000; } }
+      if (usdaFull) { matchTried.delete(key); matchPause = Date.now() + 15 * 60000; if (!fullTold) { fullTold = true; toast("Vitamin lookups are used up for this hour. Open Nutrition later to fill them in."); } }
+      const e = entry(), best = e && bestMatch(name, e, opts);
+      if (best) { applyMatch(date, name, best); toast(`${name}: nutrients added from “${best.name}”`); }
+    }).catch(() => {}).then(() => { matchBusy--; refreshCalories(); });
+  }
+
   // ---------- supplements ----------
   let suppDate = todayISO();
   let suppDraft = null, suppLook = null, suppMicroOpen = false;
@@ -2978,7 +3051,7 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
   function calEntries(date) {
     const e = misc[calId(date)]?.entries;
     const pos = (v) => num(v) > 0 ? num(v) : 0;
-    return Array.isArray(e) ? e.filter(x => x && num(x.kcal) != null).map(x => ({ id: String(x.id || uid()), name: tidy(x.name), kcal: num(x.kcal), protein: pos(x.protein), carbs: pos(x.carbs), fat: pos(x.fat), amount: tidy(x.amount).slice(0, 60), micros: sanMicros(x.micros), t: Number(x.t) || 0 })) : [];
+    return Array.isArray(e) ? e.filter(x => x && num(x.kcal) != null).map(x => ({ id: String(x.id || uid()), name: tidy(x.name), kcal: num(x.kcal), protein: pos(x.protein), carbs: pos(x.carbs), fat: pos(x.fat), amount: tidy(x.amount).slice(0, 60), micros: sanMicros(x.micros), ...estOf(x), t: Number(x.t) || 0 })) : [];
   }
 
   // ---------- food stockpile ----------
@@ -2992,7 +3065,7 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       return foodHistory().map(f => ({ id: uid(), name: f.name, serving: "1 serving", kcal: f.kcal, protein: f.protein || 0, carbs: f.carbs || 0, fat: f.fat || 0, micros: f.micros || null, source: "you", summary: "", updatedAt: f.t }));
     }
     return it.filter(x => x && tidy(x.name)).map(x => ({ id: String(x.id || uid()), name: tidy(x.name), serving: tidy(x.serving) || "1 serving",
-      kcal: num(x.kcal) || 0, protein: num(x.protein) || 0, carbs: num(x.carbs) || 0, fat: num(x.fat) || 0, micros: sanMicros(x.micros),
+      kcal: num(x.kcal) || 0, protein: num(x.protein) || 0, carbs: num(x.carbs) || 0, fat: num(x.fat) || 0, micros: sanMicros(x.micros), ...estOf(x),
       per100: sanitizePer100(x.per100), measures: sanitizeMeasures(x.measures), barcode: /^\d{6,14}$/.test(String(x.barcode || "")) ? String(x.barcode) : null,
       source: ["you", "search", "claude"].includes(x.source) ? x.source : "you", summary: String(x.summary || ""), updatedAt: Number(x.updatedAt) || 0 }));
   }
@@ -3490,17 +3563,14 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
   const nutriRows = new Set();
   const showNutrition = (on) => { nutriOpen = on; microLook = null; renderBody(); window.scrollTo(0, 0); };
   const fmtAmt = (v) => v >= 100 ? fmtKcal(v) : fmtNum(v >= 10 ? r1(v) : v);
-  // Vitamins for a food logged without them: match it in the food database, scaled to the calories you logged.
-  function fillFoodMicros(name, opt) {
-    const k100 = opt.per100.kcal, fill = (kcal, own) => k100 > 0 && kcal > 0 ? { ...(scaleMicros(opt.per100.micros, kcal / k100) || {}), ...(own || {}) } : own;
-    const f = findFood(name);
-    if (f) upsertFood({ ...f, micros: fill(f.kcal, f.micros), per100: f.per100 ? { ...f.per100, micros: fill(f.per100.kcal, f.per100.micros) } : null });
-    microLook = null;
-    saveCal(calDate, calEntries(calDate).map(e => norm(e.name) === norm(name) ? { ...e, micros: fill(e.kcal, e.micros) } : e));
-    toast(`Added vitamins and minerals to ${name}`);
+  function pickMatch(name, opt) {
+    microLook = null; matchTried.add(norm(name));
+    applyMatch(calDate, name, opt); renderBody();
+    toast(opt ? `${name}: nutrients added from “${opt.name}”` : `Removed the match for ${name}`);
   }
   function nutritionNodes({ dayNav, pie, minis }) {
     const data = dayMicros(calDate), list = calEntries(calDate);
+    for (const e of list) autoMatch(calDate, e.name); // foods logged earlier or offline
     const have = NUTR.filter(n => data[n.key]), pctOf = (n) => (data[n.key].food + data[n.key].supp) / n.dv * 100;
     const goals = have.filter(n => !n.limit), met = goals.filter(n => pctOf(n) >= 100);
     const low = goals.filter(n => pctOf(n) < 50).sort((a, b) => pctOf(a) - pctOf(b)).slice(0, 3);
@@ -3520,8 +3590,10 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
     };
     const group = (title, rows) => h("section", { class: "panel" }, h("h3", {}, title), h("div", { class: "nu-list" }, rows.map(row)));
 
-    // Foods whose vitamins are unknown or only partly known, with a way to fill them in.
-    const thin = [...new Map(list.filter(e => e.kcal > 0 && microCount(e.micros) < 9).map(e => [norm(e.name), e])).values()];
+    // Foods matched for you, and ones whose vitamins are still unknown or only partly known.
+    const matched = (e) => !!e.est && e.est !== "-";
+    const thin = [...new Map(list.filter(e => e.kcal > 0 && (matched(e) || microCount(e.micros) < 9)).map(e => [norm(e.name), e])).values()].sort((x, y) => matched(x) - matched(y));
+    const gaps = thin.filter(e => !matched(e)).length;
     const find = async (name) => {
       const me = microLook = { name, status: "busy" }; missOpen = true; renderBody();
       try { const opts = (await lookupFood(name)).filter(o => o.per100.micros && o.per100.kcal > 0); if (microLook !== me) return;
@@ -3530,17 +3602,19 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       renderBody();
     };
     const missing = thin.length ? h("details", { class: "panel bar", open: missOpen ? true : null, ontoggle: e => { missOpen = e.target.open; } },
-      h("summary", {}, h("h3", {}, "Foods missing data"), h("span", { class: "bar-sub" }, `${thin.length} food${thin.length === 1 ? "" : "s"}`)),
+      h("summary", {}, h("h3", {}, "Food matches"), h("span", { class: "bar-sub" }, matchBusy ? "looking up…" : gaps ? `${gaps} missing data` : `${thin.length} matched`)),
       h("div", { class: "bar-body" },
-        h("p", { class: "hint" }, "These have few or no vitamins on record, so the bars may read low. Find a match and it's scaled to the calories you logged."),
+        h("p", { class: "hint" }, "Foods without vitamin info are matched to the food database for you, scaled to the calories you logged. Numbers you typed or scanned are kept. If a match is wrong, change it."),
         thin.map(e => h("div", { class: "nu-miss" },
-          h("div", { class: "nu-top" }, h("span", {}, e.name || "Quick add (no name)", h("span", { class: "cal-p" }, microCount(e.micros) ? `${microCount(e.micros)} known` : "nothing known")),
-            e.name ? h("button", { type: "button", class: "btn small", disabled: microLook?.status === "busy" ? true : null, onclick: () => find(e.name) }, "Find") : null),
+          h("div", { class: "nu-top" }, h("span", {}, e.name || "Quick add (no name)", h("span", { class: "cal-p" }, matched(e) ? `Matched to ${e.est}` : microCount(e.micros) ? `${microCount(e.micros)} known` : "nothing known")),
+            e.name ? h("button", { type: "button", class: "btn small", disabled: microLook?.status === "busy" ? true : null, onclick: () => find(e.name) }, matched(e) ? "Change" : "Find") : null),
           microLook && norm(microLook.name) === norm(e.name) ? h("div", { class: "lookup-card" },
             microLook.status === "busy" ? h("span", { class: "hint" }, "Looking it up…") : microLook.status === "error" ? h("span", { class: "err" }, microLook.err)
-              : h("div", { class: "lk-opts" }, microLook.opts.map(o => h("button", { type: "button", class: "lk-opt", onclick: () => fillFoodMicros(e.name, o) }, h("span", { class: "lk-name" }, o.name), h("span", { class: "lk-k" }, `${microCount(o.per100.micros)} nutrients`)))),
+              : h("div", { class: "lk-opts" }, microLook.opts.map(o => h("button", { type: "button", class: "lk-opt", onclick: () => pickMatch(e.name, o) }, h("span", { class: "lk-name" }, o.name), h("span", { class: "lk-k" }, `${microCount(o.per100.micros)} nutrients`)))),
             microLook.warn ? h("span", { class: "hint" }, microLook.warn) : null,
-            microLook.status === "busy" ? null : h("button", { type: "button", class: "btn small ghost", style: "align-self:flex-start", onclick: () => { microLook = null; renderBody(); } }, "Close")) : null)))) : null;
+            microLook.status === "busy" ? null : h("div", { class: "btn-row" },
+              matched(e) ? h("button", { type: "button", class: "btn small", onclick: () => pickMatch(e.name, null) }, "Don't use a match") : null,
+              h("button", { type: "button", class: "btn small ghost", onclick: () => { microLook = null; renderBody(); } }, "Close"))) : null)))) : null;
 
     return [
       h("section", { class: "panel", "aria-labelledby": "nu-title" },
@@ -3550,7 +3624,7 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       h("section", { class: "panel", "aria-labelledby": "nu-mic" },
         h("div", { class: "panel-head" }, h("h3", { id: "nu-mic" }, "Micronutrients"), h("span", { class: "label" }, "% daily value")),
         have.length ? h("p", { style: "margin:0" }, h("b", {}, `${met.length} of ${goals.length}`), ` at 100% or more.`, low.length ? ` Lowest: ${low.map(n => `${n.label} ${Math.round(pctOf(n))}%`).join(", ")}.` : "")
-          : h("div", { class: "history-empty" }, h("b", {}, "Nothing to show for this day yet"), "Foods you look up or scan bring their vitamins and minerals with them. Supplements count once you check them off in Supps."),
+          : h("div", { class: "history-empty" }, h("b", {}, "Nothing to show for this day yet"), "Foods you add bring their vitamins and minerals with them. Supplements count once you check them off in Supps."),
         h("div", { class: "sleep-legend" }, h("span", {}, h("i", { style: "background:var(--nu-food)" }), "Food"), h("span", {}, h("i", { style: "background:var(--nu-supp)" }), "Supplements")),
         h("p", { class: "hint" }, "Tap a bar to see where it came from.")),
       missing,
@@ -3569,7 +3643,18 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
     const recent = foodHistory();
     const cTotal = list.reduce((a, x) => a + x.carbs, 0), fTotal = list.reduce((a, x) => a + x.fat, 0);
     const addEntry = (name, m) => {
-      saveCal(calDate, [...list, { id: uid(), name: tidy(name), kcal: Math.round(m.kcal), protein: r1(m.protein), carbs: r1(m.carbs), fat: r1(m.fat), micros: sanMicros(m.micros), amount: tidy(m.amount || ""), t: Date.now() }]);
+      const e = { id: uid(), name: tidy(name), kcal: Math.round(m.kcal), protein: r1(m.protein), carbs: r1(m.carbs), fat: r1(m.fat), micros: sanMicros(m.micros), ...estOf(m), amount: tidy(m.amount || ""), t: Date.now() };
+      // Anything missing comes from your saved version of the food first, then from the food database.
+      const f = e.name ? findFood(e.name) : null;
+      if (f && f.kcal > 0 && (microCount(e.micros) < microCount(f.micros) || (noMacros(e) && !noMacros(f)))) {
+        const k = e.kcal / f.kcal;
+        e.micros = sanMicros({ ...(scaleMicros(f.micros, k) || {}), ...(e.micros || {}) });
+        if (noMacros(e)) Object.assign(e, { protein: r1(f.protein * k), carbs: r1(f.carbs * k), fat: r1(f.fat * k) });
+        Object.assign(e, estOf(f));
+      }
+      if (f && f.est === "-") e.est = "-";
+      saveCal(calDate, [...calEntries(calDate), e]);
+      autoMatch(calDate, e.name);
       toast(`Added ${fmtKcal(m.kcal)} ${KU()}${m.protein > 0 ? `, ${fmtNum(r1(m.protein))} g protein` : ""}${tidy(name) ? ` · ${tidy(name)}` : ""}`);
     };
 
@@ -3651,7 +3736,8 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       const kc = entries.reduce((a, x) => a + x.kcal, 0);
       if (meal?.url) URL.revokeObjectURL(meal.url);
       meal = null;
-      saveCal(calDate, [...list, ...entries]);
+      saveCal(calDate, [...calEntries(calDate), ...entries]);
+      if (!asOne) for (const x of entries) autoMatch(calDate, x.name);
       toast(`Added ${fmtKcal(kc)} ${KU()} from your photo${asOne || entries.length === 1 ? "" : ` · ${entries.length} items`}`);
     };
     const mealBox = h("div", { class: "lookup" }, meal ? mealCard(logMeal) : null);
@@ -3669,14 +3755,20 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
     const form = h("form", { class: "cal-form", onsubmit: e => {
       e.preventDefault();
       const k = num(kcalIn.value), err = document.getElementById("cal-err");
-      if (!(k > 0)) { err.textContent = "Enter the calories, or pick a food from your stockpile."; kcalIn.focus(); return; }
+      if (!(k > 0)) {
+        const q = tidy(nameIn.value);
+        if (q.length >= 2 && !base) { err.textContent = "Pick a match below to fill in the calories, macros and vitamins, or type the calories."; runLookup(q); return; }
+        err.textContent = "Enter the calories, or type a food's name to look it up."; kcalIn.focus(); return;
+      }
       const m = { kcal: k, protein: num(protIn.value) || 0, carbs: num(carbIn.value) || 0, fat: num(fatIn.value) || 0 };
       const name = tidy(nameIn.value), serv = num(servIn.value) > 0 ? num(servIn.value) : 1;
       // A new named food goes into the stockpile, with its macros for one serving.
       if (name && !findFood(name)) upsertFood({ name, serving: "1 serving", kcal: Math.round(m.kcal / serv), protein: r1(m.protein / serv), carbs: r1(m.carbs / serv), fat: r1(m.fat / serv), source: "you", summary: "" });
       // Vitamins follow the picked food, scaled if you changed its calories.
       const picked = base ? macrosFor(base, servIn.value, unitSel.value) : null;
+      if (base) Object.assign(m, estOf(base));
       m.micros = picked?.micros ? scaleMicros(picked.micros, picked.kcal > 0 ? k / picked.kcal : 1) : null;
+      document.getElementById("cal-err").textContent = "";
       addEntry(name, { ...m, amount: base ? servNote.textContent : "" });
     } },
       h("div", { class: "cal-row1" }, nameField,
@@ -3779,11 +3871,12 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
           h("span", { class: "bar-sub" }, `${list.length} item${list.length === 1 ? "" : "s"} · ${fmtKcal(total)} ${KU()}`)),
         h("div", { class: "bar-body" },
       h("div", { class: "cal-list" }, [...list].sort((a, b) => a.t - b.t).map(x => h("div", { class: "bw-row cal-row" },
-        h("span", {}, x.name || "Quick add", x.amount ? h("span", { class: "cal-p" }, x.amount) : null),
+        h("span", {}, x.name || "Quick add", x.amount ? h("span", { class: "cal-p" }, x.amount) : null,
+          h("span", { class: "cal-p" }, microCount(x.micros) ? `${microCount(x.micros)} vitamins & minerals${x.est && x.est !== "-" ? ` · matched to ${x.est}` : ""}` : "no vitamin data")),
         h("span", { class: "w" }, `${fmtKcal(x.kcal)} ${KU()}`, (x.protein || x.carbs || x.fat) ? h("span", { class: "cal-p" }, `${fmtNum(x.protein)} P · ${fmtNum(x.carbs)} C · ${fmtNum(x.fat)} F`) : null),
         h("span", { class: "d", style: "color:var(--muted)" }, x.t ? new Date(x.t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : ""),
         h("button", { type: "button", class: "icon-btn", "aria-label": `Delete ${x.name || "entry"}`, title: "Delete entry",
-          onclick: () => { saveCal(calDate, list.filter(y => y.id !== x.id)); toast("Entry deleted"); } }, "×"))))));
+          onclick: () => { saveCal(calDate, calEntries(calDate).filter(y => y.id !== x.id)); toast("Entry deleted"); } }, "×"))))));
     }
 
     // Last 14 days
@@ -3849,7 +3942,7 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       const name = tidy(ff.name.value), k = num(ff.kcal.value), err = document.getElementById("ff-err");
       if (!name) { err.textContent = "Give the food a name."; return; }
       if (!(k >= 0) || ff.kcal.value === "") { err.textContent = "Enter the calories per serving, or use Look up."; return; }
-      upsertFood({ name, serving: tidy(ff.serving.value) || "1 serving", kcal: Math.round(k), protein: r1(num(ff.protein.value)), carbs: r1(num(ff.carbs.value)), fat: r1(num(ff.fat.value)), ...ffMeta });
+      upsertFood({ name, serving: tidy(ff.serving.value) || "1 serving", kcal: Math.round(k), protein: r1(num(ff.protein.value)), carbs: r1(num(ff.carbs.value)), fat: r1(num(ff.fat.value)), ...ffMeta, estK: (findFood(name)?.estK || []).filter(a => a !== "macros") });
       toast(`Saved ${name}`); renderBody();
     } },
       h("div", { class: "cal-row1" }, ff.name, h("button", { type: "button", class: "btn small", onclick: async (ev) => {
