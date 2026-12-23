@@ -1,5 +1,5 @@
 // Gym Book service worker: works offline, picks up new versions on the next open.
-const VERSION = "20261223-160707";
+const VERSION = "20261223-161050";
 const CACHE = "gym-book-" + VERSION;
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png"];
 
