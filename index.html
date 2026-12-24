@@ -774,8 +774,26 @@ details.sub-bar > .bar-body { gap: 10px; }
 .cal-list { display: flex; flex-direction: column; gap: 4px; }
 .meal-pick { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .meal-pick .filter { padding: 9px 0; text-align: center; }
+.meal-pick.two { grid-template-columns: 1fr 1fr; }
+.my-meals { display: flex; flex-direction: column; gap: 6px; }
+.filter.combo { color: var(--ink); padding: 8px 12px; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.filter.combo span { color: var(--muted); font-weight: 500; margin-left: 6px; }
+.filter.combo-new { border-style: dashed; padding: 8px 12px; }
+.build-panel { display: flex; flex-direction: column; gap: 12px; }
+.build-type { display: flex; flex-direction: column; gap: 6px; }
+.build-type p { margin: 0; }
+.build-list { display: flex; flex-direction: column; gap: 6px; }
+.build-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; padding: 10px; border-radius: 10px; background: var(--bg); font-size: 0.9rem; }
+.build-name { overflow-wrap: anywhere; }
+.build-name .cal-p { display: block; }
+.build-qty { grid-column: 1 / 3; display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.build-qty input { width: 4.5em; flex: none; text-align: center; }
+.build-add { border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+.build-total { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.meal-head .btn { flex: none; }
+.meal-head b { flex: none; }
 .meal-group + .meal-group { margin-top: 12px; }
-.meal-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 0 2px 2px; font-size: 0.9rem; }
+.meal-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 0 2px 2px; font-size: 0.9rem; }
 .meal-head span { color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
 /* On a phone: name and delete on top, then the numbers, then the meal and time. */
 .cal-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; padding: 10px; }
@@ -2717,7 +2735,7 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
   let suppDate = todayISO();
   let suppDraft = null, suppLook = null, suppMicroOpen = false;
   const unitN = (n, u) => n !== 1 && ["pill", "scoop", "serving"].includes(u) ? u + "s" : u;
-  let suppManageOpen = false, bwListOpen = false, stockOpen = false, quickOpen = false, savedOpen = false, foodsOpen = false;
+  let suppManageOpen = false, bwListOpen = false, stockOpen = false, quickOpen = false, savedOpen = false, foodsOpen = false, allCombos = false;
   let suppEditing = null;
   const customOpen = new Set();
   function suppCfg() {
@@ -3086,7 +3104,60 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
     return it.filter(x => x && tidy(x.name)).map(x => ({ id: String(x.id || uid()), name: tidy(x.name), serving: tidy(x.serving) || "1 serving",
       kcal: num(x.kcal) || 0, protein: num(x.protein) || 0, carbs: num(x.carbs) || 0, fat: num(x.fat) || 0, micros: sanMicros(x.micros), ...estOf(x),
       per100: sanitizePer100(x.per100), measures: sanitizeMeasures(x.measures), barcode: /^\d{6,14}$/.test(String(x.barcode || "")) ? String(x.barcode) : null,
-      source: ["you", "search", "claude"].includes(x.source) ? x.source : "you", summary: String(x.summary || ""), updatedAt: Number(x.updatedAt) || 0 }));
+      source: ["you", "search", "claude"].includes(x.source) ? x.source : "you", summary: String(x.summary || ""), updatedAt: Number(x.updatedAt) || 0, ...comboOf(x) }));
+  }
+  // Recipes and meals are saved foods made of other foods (parts). A recipe's serving is one portion; a meal logs each of its foods.
+  const partOf = (x) => ({ name: tidy(x.name), qty: num(x.qty) > 0 ? num(x.qty) : 1, u: tidy(x.u).slice(0, 60) || "1 serving", serv: x.serv !== false,
+    kcal: num(x.kcal) || 0, protein: num(x.protein) || 0, carbs: num(x.carbs) || 0, fat: num(x.fat) || 0, micros: sanMicros(x.micros), ...estOf(x) });
+  function comboOf(x) {
+    const parts = ["recipe", "meal"].includes(x.type) && Array.isArray(x.parts) ? x.parts.filter(a => a && tidy(a.name)).map(partOf) : [];
+    return parts.length ? { type: x.type, parts, portions: x.type === "recipe" && num(x.portions) > 0 ? num(x.portions) : 1, used: Number(x.used) || 0 } : { type: "", parts: [], portions: 1, used: 0 };
+  }
+  const partAmount = (a) => a.serv ? timesServing(a.qty, a.u) : `${fmtNum(a.qty)} ${a.u}`;
+  const scalePart = (a, k) => ({ ...a, kcal: a.kcal * k, protein: a.protein * k, carbs: a.carbs * k, fat: a.fat * k, micros: scaleMicros(a.micros, k) });
+  const sumParts = (parts, portions = 1) => {
+    const add = (key) => parts.reduce((n, a) => n + a[key], 0) / portions;
+    return { kcal: add("kcal"), protein: add("protein"), carbs: add("carbs"), fat: add("fat"), micros: scaleMicros(addMicros(parts.map(a => a.micros)), 1 / portions) };
+  };
+  // The saved food for a recipe or meal. est "-": its vitamins come from its foods, never from a guess at its name.
+  function comboFood(d) {
+    const portions = d.type === "recipe" ? d.portions : 1, m = sumParts(d.parts, portions);
+    return { id: d.id || uid(), name: tidy(d.name), type: d.type, parts: d.parts, portions, used: d.used || 0, serving: d.type === "recipe" ? "1 portion" : "1 meal",
+      kcal: Math.round(m.kcal), protein: r1(m.protein), carbs: r1(m.carbs), fat: r1(m.fat), micros: sanMicros(m.micros), est: "-", estK: [], per100: null, measures: [], barcode: null, source: "you", summary: "", updatedAt: Date.now() };
+  }
+  function saveCombo(d) {
+    const rec = comboFood(d);
+    saveFoods([...foods().filter(x => x.id !== rec.id), rec]);
+    return rec;
+  }
+  const combos = () => foods().filter(f => f.type).sort((a, b) => (b.used || b.updatedAt) - (a.used || a.updatedAt));
+  const touchCombo = (id) => saveFoods(foods().map(x => x.id === id ? { ...x, used: Date.now() } : x));
+  // Foods inside a recipe or meal that lack vitamins or macros: use the saved food, then the food database, and refresh the totals.
+  function fillParts(id, date) {
+    const get = () => foods().find(x => x.id === id && x.type);
+    if (!get()?.parts.some(needsMatch)) return;
+    matchBusy++;
+    matchChain = matchChain.then(async () => {
+      let changed = false;
+      const put = (name, fn) => { const f = get(); if (!f) return; changed = true; saveCombo({ ...f, parts: f.parts.map(a => norm(a.name) === norm(name) && needsMatch(a) ? fn(a) : a) }); };
+      for (const a of (get()?.parts || []).filter(needsMatch)) {
+        const own = findFood(a.name), key = norm(a.name);
+        if (own && own.kcal > 0 && !own.type && !needsMatch(own)) { put(a.name, q => { const k = q.kcal / own.kcal; return { ...q, micros: sanMicros({ ...(scaleMicros(own.micros, k) || {}), ...(q.micros || {}) }), ...(noMacros(q) ? { protein: own.protein * k, carbs: own.carbs * k, fat: own.fat * k } : {}), ...estOf(own) }; }); continue; }
+        if (matchTried.has(key) || Date.now() < matchPause) continue;
+        matchTried.add(key);
+        let opts = [];
+        try { opts = await lookupFood(a.name); } catch { if (!navigator.onLine) { matchTried.delete(key); matchPause = Date.now() + 60000; } }
+        if (usdaFull) { matchTried.delete(key); matchPause = Date.now() + 15 * 60000; }
+        const best = bestMatch(a.name, a, opts);
+        if (!best) continue;
+        put(a.name, q => withMatch(q, best));
+        const f = findFood(a.name); if (f && !f.type && needsMatch(f)) upsertFood(withMatch(f, best));
+      }
+      // The same recipe already logged that day gets the fuller numbers too.
+      const f = get();
+      if (changed && f && f.type === "recipe" && f.kcal > 0 && date && calEntries(date).some(e => norm(e.name) === norm(f.name)))
+        setMisc(calId(date), { kind: "calories", date, entries: calEntries(date).map(e => { if (norm(e.name) !== norm(f.name)) return e; const k = e.kcal / f.kcal; return { ...e, protein: r1(f.protein * k), carbs: r1(f.carbs * k), fat: r1(f.fat * k), micros: scaleMicros(f.micros, k) }; }), updatedAt: Date.now() });
+    }).catch(() => {}).then(() => { matchBusy--; refreshCalories(); });
   }
   // Optional: macros per 100 g and household measures ("1 cup" = 198 g), so a food can be logged in g, oz, cups and so on.
   function sanitizePer100(p) {
@@ -3114,9 +3185,10 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
     const grams = a * u.g, k = grams / 100;
     return { kcal: f.per100.kcal * k, protein: f.per100.protein * k, carbs: f.per100.carbs * k, fat: f.per100.fat * k, micros: scaleMicros(f.per100.micros, k), grams };
   }
+  const timesServing = (n, s) => n === 1 ? s : s === "1 portion" ? `${fmtNum(n)} portions` : `${fmtNum(n)} × ${s}`;
   const amountLabel = (f, amount, unitKey) => {
     const a = num(amount) > 0 ? num(amount) : 1, u = unitOptions(f).find(o => o.key === unitKey) || unitOptions(f)[0];
-    if (u.key === "serv") return a === 1 ? f.serving : `${fmtNum(a)} × ${f.serving}`;
+    if (u.key === "serv") return timesServing(a, f.serving);
     if (u.key === "g") return `${fmtNum(a)} g`;
     if (u.key === "oz") return `${fmtNum(a)} oz (${fmtNum(Math.round(a * 28.3495))} g)`;
     return `${fmtNum(a)} ${unitName(u.key.slice(2))} (${fmtNum(Math.round(a * u.g))} g)`;
@@ -3282,6 +3354,111 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
           : e && e.name === "Error" && e.message ? e.message : "Couldn't start the camera. You can type the barcode below.";
       }
     })();
+  }
+
+  // ---------- meals and recipes ----------
+  const buildEl = h("div", { class: "settings-backdrop", hidden: true });
+  scanEl.before(buildEl); // the barcode scanner opens on top of it
+  let buildDraft = null; // an unfinished new one is kept until you save or clear it
+  const newDraft = () => ({ id: null, type: "meal", name: "", portions: "4", parts: [], used: 0 });
+  function closeBuilder() { if (buildDraft?.id) buildDraft = null; buildEl.hidden = true; buildEl.replaceChildren(); }
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && !buildEl.hidden && scanEl.hidden) closeBuilder(); });
+  function openBuilder(from) {
+    if (from) buildDraft = { ...newDraft(), ...from, portions: String(from.portions || 4), parts: (from.parts || []).map(partOf) };
+    else if (!buildDraft || buildDraft.id) buildDraft = newDraft();
+    const d = buildDraft, err = h("span", { class: "err", role: "alert" });
+    const total = h("div", { class: "build-total" }), list = h("div", { class: "build-list" }), typeBox = h("div", { class: "build-type" });
+    const portIn = h("input", { id: "build-portions", inputmode: "decimal", value: d.portions, "aria-label": "Portions", oninput: e => { d.portions = e.target.value; paintTotal(); } });
+    const portRow = h("div", { class: "cal-amt" }, h("label", { class: "label", for: "build-portions" }, "Makes"), portIn, h("span", {}, "portions"));
+    const paintTotal = () => {
+      const all = sumParts(d.parts), n = num(d.portions), recipe = d.type === "recipe";
+      total.replaceChildren(...(!d.parts.length ? [] : [
+        h("div", {}, h("span", { class: "label" }, recipe ? "Whole recipe " : "Whole meal "), fmtMacros(all)),
+        recipe && n > 0 ? h("div", {}, h("span", { class: "label" }, "Per portion "), h("b", {}, fmtMacros(all, 1 / n))) : null].filter(Boolean)));
+    };
+    const paintType = () => {
+      typeBox.replaceChildren(h("div", { class: "meal-pick two" }, [["meal", "Meal"], ["recipe", "Recipe"]].map(([k, l]) => h("button", { type: "button", class: "filter", "aria-pressed": String(d.type === k), onclick: () => { d.type = k; paintType(); paintTotal(); } }, l))),
+        h("p", { class: "hint" }, d.type === "meal" ? "Foods you eat together. One tap logs all of them." : "Foods you cook together, split into portions. One tap logs a portion."));
+      portRow.hidden = d.type !== "recipe";
+    };
+    const paintList = () => {
+      list.replaceChildren(...(d.parts.length ? d.parts.map((a, i) => {
+        const sub = h("span", { class: "cal-p" }, fmtMacros(a));
+        return h("div", { class: "build-row" }, h("div", { class: "build-name" }, h("b", {}, a.name), sub),
+          h("button", { type: "button", class: "icon-btn", "aria-label": `Remove ${a.name}`, onclick: () => { d.parts.splice(i, 1); paintList(); paintTotal(); } }, "×"),
+          h("label", { class: "build-qty" }, h("input", { inputmode: "decimal", value: String(r2(a.qty)), "aria-label": `Amount of ${a.name}`, oninput: e => {
+            const q = num(e.target.value), cur = d.parts[i];
+            if (!(q > 0)) return;
+            d.parts[i] = { ...scalePart(cur, q / cur.qty), qty: q }; sub.textContent = fmtMacros(d.parts[i]); paintTotal();
+          } }), h("span", {}, a.serv ? (a.u === "1 portion" ? "portions" : `× ${a.u}`) : a.u)));
+      }) : [h("p", { class: "hint" }, "No foods yet. Add the first one below.")]));
+    };
+    const r2 = (v) => Math.round(v * 100) / 100;
+
+    // Adding a food works like the logging form: pick a saved one, look it up, scan it, or type the numbers.
+    let base = null;
+    const nameIn = h("input", { id: "build-food", placeholder: "Add a food", autocomplete: "off", autocorrect: "off", spellcheck: "false", "aria-label": "Food to add" });
+    const qtyIn = h("input", { id: "build-qty", inputmode: "decimal", value: "1", "aria-label": "Amount" });
+    const unitSel = h("select", { id: "build-unit", "aria-label": "Unit", onchange: () => fill() });
+    const [kc, pr, cb, ft] = [["build-kcal", KU(), "Calories"], ["build-p", "P g", "Protein in grams"], ["build-c", "C g", "Carbs in grams"], ["build-f", "F g", "Fat in grams"]].map(([id, ph, l]) => h("input", { id, inputmode: "decimal", placeholder: ph, "aria-label": l }));
+    const look = h("div", { class: "lookup" });
+    const units = () => { const o = base ? unitOptions(base) : [{ key: "serv", label: "serving" }]; unitSel.replaceChildren(...o.map(x => h("option", { value: x.key }, x.label))); unitSel.disabled = o.length < 2; };
+    const fill = () => { if (!base) return; const m = macrosFor(base, qtyIn.value, unitSel.value); kc.value = String(Math.round(m.kcal)); pr.value = String(r1(m.protein)); cb.value = String(r1(m.carbs)); ft.value = String(r1(m.fat)); };
+    const pick = (f) => { base = f || null; if (f) nameIn.value = f.name; units(); fill(); };
+    const clearAdd = () => { base = null; nameIn.value = ""; qtyIn.value = "1"; for (const x of [kc, pr, cb, ft]) x.value = ""; units(); look.replaceChildren(); };
+    const showLook = async (label, get, extra = {}) => {
+      err.textContent = ""; look.replaceChildren(h("div", { class: "lookup-card" }, h("span", { class: "hint" }, `Looking up ${label}…`)));
+      try {
+        const opts = await get();
+        look.replaceChildren(lookupCard(label.replace(/[“”]/g, ""), opts, rec => { pick(upsertFood({ ...rec, ...extra })); qtyIn.value = "1"; fill(); look.replaceChildren(); qtyIn.focus(); }, () => look.replaceChildren()));
+      } catch (e) {
+        look.replaceChildren(); err.textContent = (e?.message && !e.code ? e.message : "Couldn't look that up.") + " You can type the calories instead.";
+      }
+    };
+    qtyIn.addEventListener("input", fill);
+    nameIn.addEventListener("input", () => { const f = findFood(nameIn.value) || null; if (f?.id !== base?.id) { const had = !!base; base = f; units(); if (f) fill(); else if (had) for (const x of [kc, pr, cb, ft]) x.value = ""; } });
+    const addPart = () => {
+      const name = tidy(nameIn.value), k = num(kc.value), q = num(qtyIn.value) > 0 ? num(qtyIn.value) : 1;
+      err.textContent = "";
+      if (!name) { err.textContent = "Type a food to add."; nameIn.focus(); return false; }
+      if (!(k >= 0) || kc.value === "") { if (!base) showLook(`“${name}”`, () => lookupFood(name)); else err.textContent = "Enter the calories."; return false; }
+      const m = { kcal: k, protein: num(pr.value) || 0, carbs: num(cb.value) || 0, fat: num(ft.value) || 0 };
+      if (!base) base = upsertFood({ name, serving: "1 serving", kcal: Math.round(k / q), protein: r1(m.protein / q), carbs: r1(m.carbs / q), fat: r1(m.fat / q), source: "you", summary: "" });
+      const had = macrosFor(base, q, unitSel.value), ratio = had.kcal > 0 ? k / had.kcal : 1;
+      if (base.type === "meal") d.parts.push(...base.parts.map(a => ({ ...scalePart(a, q * ratio), qty: a.qty * q * ratio }))); // a meal inside a meal: its foods
+      else {
+        const u = unitOptions(base).find(o => o.key === unitSel.value) || unitOptions(base)[0];
+        d.parts.push(partOf({ name: base.name, qty: q, serv: u.key === "serv", u: u.key === "serv" ? base.serving : u.key.startsWith("m:") ? `${unitName(u.key.slice(2))} (${fmtNum(r1(u.g))} g)` : u.key, ...m, micros: scaleMicros(had.micros, ratio), ...estOf(base) }));
+      }
+      clearAdd(); paintList(); paintTotal(); return true;
+    };
+    const save = () => {
+      if (tidy(nameIn.value) && !addPart()) return; // a food still sitting in the box
+      const name = tidy(d.name), clash = findFood(name);
+      if (!name) { err.textContent = `Give the ${d.type} a name.`; document.getElementById("build-name").focus(); return; }
+      if (!d.parts.length) { err.textContent = "Add at least one food."; nameIn.focus(); return; }
+      if (d.type === "recipe" && !(num(d.portions) > 0)) { err.textContent = "Enter how many portions it makes."; portIn.focus(); return; }
+      if (clash && clash.id !== d.id) { err.textContent = `You already have “${clash.name}” saved. Pick another name.`; document.getElementById("build-name").focus(); return; }
+      const rec = saveCombo({ ...d, name, portions: num(d.portions) || 1 });
+      buildDraft = null; closeBuilder(); renderBody(); toast(`Saved ${rec.name}`); fillParts(rec.id, calDate);
+    };
+    paintType(); paintList(); paintTotal(); units();
+    buildEl.replaceChildren(h("div", { class: "settings-panel build-panel", role: "dialog", "aria-modal": "true", "aria-labelledby": "build-title" },
+      h("div", { class: "panel-head" }, h("h2", { id: "build-title" }, d.id ? `Edit ${d.name}` : "New meal or recipe"), h("button", { type: "button", class: "icon-btn", "aria-label": "Close", onclick: closeBuilder }, "×")),
+      typeBox,
+      h("input", { id: "build-name", placeholder: "Name, e.g. Overnight oats", value: d.name, autocomplete: "off", "aria-label": "Name", oninput: e => { d.name = e.target.value; } }),
+      portRow, h("span", { class: "label" }, "Foods"), list,
+      h("form", { class: "cal-form build-add", onsubmit: e => { e.preventDefault(); if (addPart()) nameIn.focus(); } },
+        h("div", { class: "cal-row1" }, exerciseAutocomplete(nameIn, "ac-build", v => { pick(findFood(v)); look.replaceChildren(); qtyIn.focus(); }, () => foods().filter(f => f.id !== d.id).map(f => f.name)),
+          h("button", { type: "button", class: "btn small", onclick: () => { const q = tidy(nameIn.value); if (q.length < 2) { err.textContent = "Type a food name to look up."; return; } showLook(`“${q}”`, () => lookupFood(q)); } }, "Look up"),
+          IS_APP ? h("button", { type: "button", class: "btn small", onclick: () => openScanner(code => { const f = foods().find(x => x.barcode === code); if (f) pick(f); else showLook(`barcode ${code}`, async () => [await productByBarcode(code)], { barcode: code }); }) }, "Scan") : null),
+        look,
+        h("div", { class: "cal-amt" }, h("label", { class: "label", for: "build-qty" }, "Amount"), qtyIn, unitSel),
+        h("div", { class: "cal-row2" }, kc, pr, cb, ft, h("button", { type: "submit", class: "btn compact" }, "Add"))),
+      total, err,
+      h("div", { class: "btn-row" }, h("button", { type: "button", class: "btn primary", onclick: save }, "Save"),
+        d.id ? null : h("button", { type: "button", class: "btn ghost", onclick: () => { buildDraft = newDraft(); openBuilder(); } }, "Clear"))));
+    buildEl.hidden = false;
   }
 
   // The lookup result: pick a match, choose an amount and unit (cup, tbsp, g, oz…), see the macros, then save.
@@ -3661,7 +3838,19 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
     const diff = goal ? goal - total : null, pDiff = pGoal ? pGoal - pTotal : null;
     const recent = foodHistory();
     const cTotal = list.reduce((a, x) => a + x.carbs, 0), fTotal = list.reduce((a, x) => a + x.fat, 0);
+    // A saved meal logs each of its foods, so you can still change or delete one.
+    const logCombo = (f, k) => {
+      const t = Date.now(), meal = mealNow();
+      const rows = f.parts.map(a => ({ ...scalePart(a, k), qty: a.qty * k })).map((a, i) => ({ id: uid(), name: a.name, kcal: Math.round(a.kcal), protein: r1(a.protein), carbs: r1(a.carbs), fat: r1(a.fat), micros: a.micros, ...estOf(a), amount: partAmount(a), meal, t: t + i }));
+      touchCombo(f.id);
+      saveCal(calDate, [...calEntries(calDate), ...rows]);
+      for (const x of rows) autoMatch(calDate, x.name);
+      toast(`Added ${f.name} · ${rows.length} food${rows.length === 1 ? "" : "s"}, ${fmtKcal(rows.reduce((n, x) => n + x.kcal, 0))} ${KU()} · ${meal}`);
+    };
     const addEntry = (name, m) => {
+      const saved = tidy(name) ? findFood(name) : null;
+      if (saved?.type === "meal") return logCombo(saved, saved.kcal > 0 ? m.kcal / saved.kcal : 1);
+      if (saved?.type === "recipe") { touchCombo(saved.id); fillParts(saved.id, calDate); }
       const e = { id: uid(), name: tidy(name), kcal: Math.round(m.kcal), protein: r1(m.protein), carbs: r1(m.carbs), fat: r1(m.fat), micros: sanMicros(m.micros), ...estOf(m), amount: tidy(m.amount || ""), meal: mealNow(), t: Date.now() };
       // Anything missing comes from your saved version of the food first, then from the food database.
       const f = e.name ? findFood(e.name) : null;
@@ -3776,6 +3965,13 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
     const paintMeals = () => mealBtns.replaceChildren(...MEALS.map(m => h("button", { type: "button", class: "filter", "aria-pressed": String(mealNow() === m),
       onclick: () => { mealPick = { meal: m, at: Date.now() }; paintMeals(); } }, m)));
     paintMeals();
+    // One-tap meals and recipes, last used first.
+    const mine = combos(), shownMine = allCombos ? mine : mine.slice(0, 6);
+    const myMeals = h("div", { class: "my-meals" }, h("span", { class: "label" }, "My meals & recipes"),
+      h("div", { class: "chips" }, shownMine.map(f => h("button", { type: "button", class: "filter combo", "aria-label": `Add ${f.name}`, onclick: () => addEntry(f.name, { ...f, amount: f.type === "recipe" ? f.serving : "" }) },
+          `+ ${f.name}`, h("span", {}, `${fmtKcal(f.kcal)}${f.type === "recipe" ? " / portion" : ""}`))),
+        mine.length > 6 ? h("button", { type: "button", class: "filter", onclick: () => { allCombos = !allCombos; renderBody(); } }, allCombos ? "Show fewer" : `All ${mine.length}`) : null,
+        h("button", { type: "button", class: "filter combo-new", onclick: () => openBuilder() }, buildDraft && !buildDraft.id && (buildDraft.name || buildDraft.parts.length) ? "Finish your new meal" : "New meal or recipe")));
     const form = h("form", { class: "cal-form", onsubmit: e => {
       e.preventDefault();
       const k = num(kcalIn.value), err = document.getElementById("cal-err");
@@ -3795,7 +3991,7 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       document.getElementById("cal-err").textContent = "";
       addEntry(name, { ...m, amount: base ? servNote.textContent : "" });
     } },
-      mealBtns,
+      mealBtns, myMeals,
       h("div", { class: "cal-row1" }, nameField,
         h("button", { type: "button", class: "btn small scan-btn", "aria-label": "Estimate a meal from a photo", title: "Estimate a meal from a photo",
           onclick: () => { photoIn.value = ""; photoIn.click(); } },
@@ -3896,7 +4092,8 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
           h("span", { class: "bar-sub" }, `${list.length} item${list.length === 1 ? "" : "s"} · ${fmtKcal(total)} ${KU()}`)),
         h("div", { class: "bar-body" },
       [...MEALS, ""].map(meal => [meal, list.filter(x => x.meal === meal).sort((a, b) => a.t - b.t)]).filter(([, rows]) => rows.length).map(([meal, rows]) => h("div", { class: "cal-list meal-group" },
-        h("div", { class: "meal-head" }, h("b", {}, meal || "No meal set"), h("span", {}, `${fmtKcal(rows.reduce((a, x) => a + x.kcal, 0))} ${KU()} · ${fmtNum(Math.round(rows.reduce((a, x) => a + x.protein, 0)))} g protein`)),
+        h("div", { class: "meal-head" }, h("b", {}, meal || "No meal set"), h("span", {}, `${fmtKcal(rows.reduce((a, x) => a + x.kcal, 0))} ${KU()} · ${fmtNum(Math.round(rows.reduce((a, x) => a + x.protein, 0)))} g protein`),
+          h("button", { type: "button", class: "btn small ghost", onclick: () => openBuilder({ type: "meal", name: "", parts: rows.map(x => ({ ...x, name: x.name || "Quick add", qty: 1, u: x.amount || "1 serving", serv: true })) }) }, "Save as meal")),
         rows.map(x => h("div", { class: "bw-row cal-row" },
         h("span", {}, x.name || "Quick add", x.amount ? h("span", { class: "cal-p" }, x.amount) : null,
           h("span", { class: "cal-p" }, microCount(x.micros) ? `${microCount(x.micros)} vitamins & minerals${x.est && x.est !== "-" ? ` · matched to ${x.est}` : ""}` : "no vitamin data")),
@@ -3939,13 +4136,14 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       const q = norm(document.getElementById("food-search")?.value || "");
       const shown = all.filter(f => !q || norm(f.name).includes(q));
       listBox.replaceChildren(...(shown.length ? shown.map(f => h("div", { class: "food-row" },
-        h("div", { class: "food-head" }, h("b", {}, f.name), h("span", { class: "chip src-" + f.source }, SOURCE_LABEL[f.source])),
+        h("div", { class: "food-head" }, h("b", {}, f.name), h("span", { class: "chip src-" + f.source }, f.type === "recipe" ? `Recipe · ${fmtNum(f.portions)} portion${f.portions === 1 ? "" : "s"}` : f.type === "meal" ? "Meal" : SOURCE_LABEL[f.source])),
+        f.type ? h("p", { class: "lookup-sum" }, f.parts.map(a => a.name).join(", ")) : null,
         h("div", { class: "food-macros" }, h("span", { class: "label" }, `Per ${f.serving} `), fmtMacros(f)),
         f.summary ? h("p", { class: "lookup-sum" }, f.summary) : null,
         h("div", { class: "btn-row" },
-          h("button", { type: "button", class: "btn small", onclick: () => addEntry(f.name, f) }, `+ Log 1 serving${isToday ? "" : ` on ${fmtShort(calDate)}`}`),
+          h("button", { type: "button", class: "btn small", onclick: () => addEntry(f.name, { ...f, amount: f.type === "recipe" ? f.serving : "" }) }, `+ Log ${f.type === "recipe" ? "1 portion" : f.type === "meal" ? "meal" : "1 serving"}${isToday ? "" : ` on ${fmtShort(calDate)}`}`),
           h("span", { class: "spacer" }),
-          h("button", { type: "button", class: "btn small ghost", onclick: () => fillFoodForm(f) }, "Edit"),
+          h("button", { type: "button", class: "btn small ghost", onclick: () => f.type ? openBuilder(f) : fillFoodForm(f) }, "Edit"),
           armedButton("Remove", "Confirm remove", () => { saveFoods(foods().filter(x => norm(x.name) !== norm(f.name))); renderBody(); toast(`Removed ${f.name}`); }))))
         : [h("p", { class: "hint" }, all.length ? "No foods match." : "No foods yet. Foods you log are saved here automatically, or add one below.")]));
     };
@@ -3970,6 +4168,7 @@ details.ex-vol-group .ex-vol-row { background: var(--surface); }
       e.preventDefault();
       const name = tidy(ff.name.value), k = num(ff.kcal.value), err = document.getElementById("ff-err");
       if (!name) { err.textContent = "Give the food a name."; return; }
+      if (findFood(name)?.type) { err.textContent = "That name is a saved meal or recipe. Tap Edit on it in Saved foods."; return; }
       if (!(k >= 0) || ff.kcal.value === "") { err.textContent = "Enter the calories per serving, or use Look up."; return; }
       upsertFood({ name, serving: tidy(ff.serving.value) || "1 serving", kcal: Math.round(k), protein: r1(num(ff.protein.value)), carbs: r1(num(ff.carbs.value)), fat: r1(num(ff.fat.value)), ...ffMeta, estK: (findFood(name)?.estK || []).filter(a => a !== "macros") });
       toast(`Saved ${name}`); renderBody();
